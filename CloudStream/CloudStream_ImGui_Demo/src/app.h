@@ -125,6 +125,8 @@ class App {
   // 覆盖 token 页输入框；ids 为 nullptr / grid_cell_width<=0 表示不改
   void set_token_page_inputs(const char* ids, int grid_cell_width);
   void request_token();
+  // 当前生效的 userId：取 token 页输入框，为空返回 NULL（不向服务端传该字段）
+  const char* current_user_id() const;
   void scroll_grid_to(float y) { m_pending_scroll_y = y; }  // 下一帧生效
   void switch_streaming_instances(const std::vector<std::string>& ids);
   PopupWindow* open_instance_popup(const std::string& instance_id);
@@ -147,6 +149,8 @@ class App {
   char m_instance_ids_buf[1 << 20] = {};  // 1MB：字符串形式存实例列表，500 路约 7KB，这里留足量避免截断
   // gridCellWidth 可编辑输入框 buffer（select_config 时用配置值刷新，用户可改）
   char m_grid_cell_width_buf[32] = {};
+  // userId 可编辑输入框 buffer。为空表示不传 user_id 字段。
+  char m_user_id_buf[128] = {};
 
 #if !defined(RENDERER_D3D11)
   SDL_GLContext m_gl_context = nullptr;

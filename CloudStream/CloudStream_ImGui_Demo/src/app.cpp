@@ -335,6 +335,7 @@ PopupWindow* App::create_popup(const std::string& title, bool is_sync, const std
   cfg.stream_profile.fps = m_config.video_fps;
   cfg.stream_profile.min_bitrate = m_config.video_min_bitrate;
   cfg.stream_profile.max_bitrate = m_config.video_max_bitrate;
+  cfg.user_id = current_user_id();
 
   pw->session = tcr_client_create_session(static_cast<TcrClientHandle>(m_tcr_client), &cfg);
   if (!pw->session) {
@@ -705,6 +706,11 @@ void App::select_config(int index) {
 // Token
 // =============================================================================
 
+const char* App::current_user_id() const {
+  // 输入框为空时返回 NULL：SDK 对空 user_id 不写进建连请求，交由服务端按默认处理。
+  return m_user_id_buf[0] ? m_user_id_buf : nullptr;
+}
+
 void App::request_token() {
   if (m_state == AppState::REQUESTING_TOKEN) return;
   m_state = AppState::REQUESTING_TOKEN;
@@ -811,6 +817,7 @@ void App::create_multi_session() {
   close_session();
 
   TcrSessionConfig c = tcr_session_config_default();
+  c.user_id = current_user_id();
   c.stream_profile.video_width = m_config.video_width;
   c.stream_profile.fps = m_config.video_fps;
   c.stream_profile.min_bitrate = m_config.video_min_bitrate;
@@ -1115,6 +1122,10 @@ void App::render_token_page() {
       }
       ImGui::EndCombo();
     }
+
+    // userId 可编辑输入框：留空则不传 user_id
+    ImGui::Text("User ID:");
+    ImGui::InputText("##user_id", m_user_id_buf, sizeof(m_user_id_buf));
 
     // instanceIds 可编辑输入框（默认值来自选中配置，用户可修改，支持多行）
     ImGui::Text("Instance IDs (comma-separated):");
