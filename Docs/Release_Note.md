@@ -3,6 +3,23 @@
 <!-- FORMAT_VERSION: 1.0 -->
 
 ---
+## [1.35.2] - 2026-12-03
+
+### Bugfix
+- 修复 WebRTC 底层建连统计在连接销毁后丢失的问题：网络切换或 ICE 重协商后的连接质量统计更准确。
+- 修复部分网络环境下建连偶发失败或频繁重连的问题。
+
+
+### Download
+
+| Platform | Arch | Package |
+|----------|------|---------|
+| Windows | x86 & x64 | [TcrSdk-Windows-Debug-1.35.2-20261203-043b8b90.zip](https://tcrsdk.tencent-cloud.com/CloudDeviceWinSDK/sdk/TcrSdk-Windows-Debug-1.35.2-20261203-043b8b90.zip) |
+| Windows | x86 & x64 | [TcrSdk-Windows-Release-1.35.2-20261203-043b8b90.zip](https://tcrsdk.tencent-cloud.com/CloudDeviceWinSDK/sdk/TcrSdk-Windows-Release-1.35.2-20261203-043b8b90.zip) |
+| Macos | universal | [TcrSdk-Macos-universal-1.35.2-20261203-043b8b90.zip](https://cg-sdk-1258344699.cos.ap-nanjing.myqcloud.com/CloudDeviceWinSDK/sdk/TcrSdk-Macos-universal-1.35.2-20261203-043b8b90.zip) |
+| Linux | x86_64 | [TcrSdk-Linux-x86_64-1.35.2-20261203-043b8b90.zip](https://tcrsdk.tencent-cloud.com/CloudDeviceWinSDK/sdk/TcrSdk-Linux-x86_64-1.35.2-20261203-043b8b90.zip) |
+
+---
 ## [1.35.1] - 2026-11-28
 
 ### Bugfix
