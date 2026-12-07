@@ -3,6 +3,23 @@
 <!-- FORMAT_VERSION: 1.0 -->
 
 ---
+## [1.35.3] - 2026-12-07
+
+### Bugfix
+- 修复 Windows 端麦克风上行音频被限制在 16kHz、对端听感发闷的问题
+- 说明：Windows 端不再使用系统内置回声消除，外放同时使用麦克风的场景可能出现回声
+
+
+### Download
+
+| Platform | Arch | Package |
+|----------|------|---------|
+| Windows | x86 & x64 | [TcrSdk-Windows-Debug-1.35.3-20261207-f79437dc.zip](https://tcrsdk.tencent-cloud.com/CloudDeviceWinSDK/sdk/TcrSdk-Windows-Debug-1.35.3-20261207-f79437dc.zip) |
+| Windows | x86 & x64 | [TcrSdk-Windows-Release-1.35.3-20261207-f79437dc.zip](https://tcrsdk.tencent-cloud.com/CloudDeviceWinSDK/sdk/TcrSdk-Windows-Release-1.35.3-20261207-f79437dc.zip) |
+| Macos | universal | [TcrSdk-Macos-universal-1.35.3-20261207-f79437dc.zip](https://cg-sdk-1258344699.cos.ap-nanjing.myqcloud.com/CloudDeviceWinSDK/sdk/TcrSdk-Macos-universal-1.35.3-20261207-f79437dc.zip) |
+| Linux | x86_64 | [TcrSdk-Linux-x86_64-1.35.3-20261207-f79437dc.zip](https://tcrsdk.tencent-cloud.com/CloudDeviceWinSDK/sdk/TcrSdk-Linux-x86_64-1.35.3-20261207-f79437dc.zip) |
+
+---
 ## [1.35.2] - 2026-12-03
 
 ### Bugfix
