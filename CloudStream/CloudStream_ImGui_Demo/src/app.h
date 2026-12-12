@@ -110,6 +110,10 @@ class App {
   AppState state() const { return m_state; }
   float elapsed_seconds() const { return m_elapsed_seconds; }
   AppConfig& config() { return m_config; }
+  // 当前选中配置文件的完整路径，未加载任何配置时返回空串
+  std::string config_path() const {
+    return m_selected_config >= 0 ? m_config_dir + m_config_names[m_selected_config] + ".json" : std::string();
+  }
   const std::vector<std::string>& instance_ids() const { return m_all_instance_ids; }
   const std::set<std::string>& streaming_ids() const { return m_current_streaming_ids; }
   const std::map<std::string, VideoRenderer*>& renderers() const { return m_instance_renderers; }
