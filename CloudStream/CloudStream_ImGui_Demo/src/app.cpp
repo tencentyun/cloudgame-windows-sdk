@@ -18,6 +18,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <nlohmann/json.hpp>
 #include <sstream>
@@ -638,12 +639,17 @@ void App::render_single_popup(PopupWindow* pw) {
         cy = (int)(ny * vid_h);
       }
 
-      if (ImGui::IsMouseClicked(0))
-        tcr_session_touchscreen_touch(popup_session, cx, cy, 0, vid_w, vid_h, (int64_t)SDL_GetTicks());
+      // event_touch 的 timestamp 用 Unix epoch 毫秒（与 QtQuick Demo 的 Date.now() 一致），
+      // 不用 SDL_GetTicks()——后者是程序启动以来的单调毫秒，不是 epoch。
+      auto now_ms = []() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+            .count();
+      };
+      if (ImGui::IsMouseClicked(0)) tcr_session_touchscreen_touch(popup_session, cx, cy, 0, vid_w, vid_h, now_ms());
       if (ImGui::IsMouseDown(0) && ImGui::IsMouseDragging(0))
-        tcr_session_touchscreen_touch(popup_session, cx, cy, 1, vid_w, vid_h, (int64_t)SDL_GetTicks());
-      if (ImGui::IsMouseReleased(0))
-        tcr_session_touchscreen_touch(popup_session, cx, cy, 2, vid_w, vid_h, (int64_t)SDL_GetTicks());
+        tcr_session_touchscreen_touch(popup_session, cx, cy, 1, vid_w, vid_h, now_ms());
+      if (ImGui::IsMouseReleased(0)) tcr_session_touchscreen_touch(popup_session, cx, cy, 2, vid_w, vid_h, now_ms());
       float wheel = ImGui::GetIO().MouseWheel;
       if (wheel != 0.0f) tcr_session_send_mouse_scroll(popup_session, wheel > 0 ? 1.0f : -1.0f);
     }
