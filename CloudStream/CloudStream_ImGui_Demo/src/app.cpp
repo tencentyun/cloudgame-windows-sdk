@@ -20,6 +20,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#if defined(__APPLE__)
+#  include <sys/mount.h>
+#endif
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include <thread>
@@ -1142,6 +1145,15 @@ static std::string mac_app_bundle_path() {
   if (p == std::string::npos) return "";
   std::string app = base.substr(0, p);
   while (!app.empty() && app.back() == '/') app.pop_back();
+  // 带 quarantine 的 app 从 Finder 启动时，macOS 会把它挂到一个只读的
+  // AppTranslocation 临时路径下运行；此时 SDL_GetBasePath() 返回的是临时路径，
+  // 用 statfs 拿回 nullfs 的源路径，也就是用户实际存放 app 的位置（如 ~/Downloads）。
+  if (app.find("/AppTranslocation/") != std::string::npos) {
+    struct statfs st;
+    if (statfs(app.c_str(), &st) == 0 && st.f_mntfromname[0] == '/') {
+      app = st.f_mntfromname;
+    }
+  }
   return app;
 }
 #endif
