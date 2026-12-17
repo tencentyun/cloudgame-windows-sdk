@@ -157,6 +157,7 @@ bool App::init(SDL_Window* window, SDL_GLContext gl_context) {
     // 给 TcrSdk 日志统一加 "TcrSdk/" 前缀，与 Demo 自身日志（App/Config/Main 等）区分开。
     std::string sdk_tag = std::string("TcrSdk/") + (tag ? tag : "?");
     switch (lv) {
+      case TCR_LOG_LEVEL_TRACE:
       case TCR_LOG_LEVEL_DEBUG:
         LOG_DEBUG(sdk_tag.c_str(), "%s", msg);
         break;
@@ -174,7 +175,7 @@ bool App::init(SDL_Window* window, SDL_GLContext gl_context) {
     }
   };
   tcr_set_log_callback(&lcb);
-  tcr_set_log_level(TCR_LOG_LEVEL_INFO);
+  tcr_set_log_level(m_sdk_log_level);
   LOG_INFO("App", "Init ok. instances=%zu concurrent=%d", m_config.get_instance_id_list().size(),
            m_config.concurrent_streaming);
   m_main_imgui_ctx = ImGui::GetCurrentContext();
@@ -1097,12 +1098,99 @@ void App::rebuild_session_with_new_limit() {
 }
 
 // =============================================================================
+// Log level
+// =============================================================================
+
+namespace {
+const TcrLogLevel kSdkLogLevels[] = {TCR_LOG_LEVEL_TRACE, TCR_LOG_LEVEL_DEBUG, TCR_LOG_LEVEL_INFO, TCR_LOG_LEVEL_WARN,
+                                     TCR_LOG_LEVEL_ERROR};
+const char* kSdkLogLevelNames[] = {"Trace", "Debug", "Info", "Warn", "Error"};
+}  // namespace
+
+void App::apply_sdk_log_level(TcrLogLevel level) {
+  m_sdk_log_level = level;
+  tcr_set_log_level(level);
+  // SDK 的 TRACE/DEBUG 日志回调经 LOG_DEBUG 转发，而 Demo 自身日志门限默认是 Info；
+  // 这里同步放开/收回门限，否则界面切到 Debug 后仍看不到 SDK 调试日志。
+  Log::set_level(level <= TCR_LOG_LEVEL_DEBUG ? Log::Level::Debug : Log::Level::Info);
+}
+
+void App::render_sdk_log_level_combo(const char* id) {
+  int cur = 0;
+  for (int i = 0; i < (int)(sizeof(kSdkLogLevels) / sizeof(kSdkLogLevels[0])); ++i) {
+    if (kSdkLogLevels[i] == m_sdk_log_level) {
+      cur = i;
+      break;
+    }
+  }
+  if (ImGui::BeginCombo(id, kSdkLogLevelNames[cur])) {
+    for (int i = 0; i < (int)(sizeof(kSdkLogLevels) / sizeof(kSdkLogLevels[0])); ++i) {
+      if (ImGui::Selectable(kSdkLogLevelNames[i], i == cur)) apply_sdk_log_level(kSdkLogLevels[i]);
+      if (i == cur) ImGui::SetItemDefaultFocus();
+    }
+    ImGui::EndCombo();
+  }
+}
+
+#if defined(__APPLE__)
+// 从 SDL_GetBasePath()（.app/Contents/Resources/）回溯到 .app 包路径。
+static std::string mac_app_bundle_path() {
+  char* bp = SDL_GetBasePath();
+  std::string base = bp ? std::string(bp) : "";
+  SDL_free(bp);
+  size_t p = base.rfind("Contents/");
+  if (p == std::string::npos) return "";
+  std::string app = base.substr(0, p);
+  while (!app.empty() && app.back() == '/') app.pop_back();
+  return app;
+}
+#endif
+
+void App::render_log_file_hint(bool full) {
+#if defined(__APPLE__)
+  std::string bundle = mac_app_bundle_path();
+  if (bundle.empty()) return;
+  // 下载的包带 com.apple.quarantine，macOS 会拦截或让 bundle 只读，
+  // 导致日志文件写不出来；清除隔离属性后即可正常写入 Contents/MacOS/。
+  std::string cmd = "xattr -cr \"" + bundle + "\"";
+  if (full) {
+    ImGui::TextUnformatted(
+        "macOS: if the log file is not created, run this command first (or right-click the app -> Open):");
+    ImGui::TextUnformatted(cmd.c_str());
+  }
+  static double copied_until = 0.0;
+  bool copied = ImGui::GetTime() < copied_until;
+  if (ImGui::Button(copied ? "Copied!" : (full ? "Copy command" : "Copy xattr cmd"))) {
+    ImGui::SetClipboardText(cmd.c_str());
+    copied_until = ImGui::GetTime() + 1.5;
+  }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", cmd.c_str());
+#else
+  (void)full;
+#endif
+}
+
+// =============================================================================
 // Page 1: Token
 // =============================================================================
 
 void App::render_token_page() {
   ImGuiIO& io = ImGui::GetIO();
-  ImVec2 ws(640, 480);
+  // 默认宽度 960；若日志提示/命令比窗口还长，按文本实际宽度撑开，保证单行显示。
+  float win_w = 960.0f;
+#if defined(__APPLE__)
+  {
+    std::string bundle = mac_app_bundle_path();
+    if (!bundle.empty()) {
+      const char* hint =
+          "macOS: if the log file is not created, run this command first (or right-click the app -> Open):";
+      std::string cmd = "xattr -cr \"" + bundle + "\"";
+      float need = std::max(ImGui::CalcTextSize(hint).x, ImGui::CalcTextSize(cmd.c_str()).x) + 48.0f;
+      win_w = std::min(io.DisplaySize.x, std::max(win_w, need));
+    }
+  }
+#endif
+  ImVec2 ws(win_w, 600);
   ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - ws.x) * 0.5f, (io.DisplaySize.y - ws.y) * 0.5f), ImGuiCond_Always);
   ImGui::SetNextWindowSize(ws, ImGuiCond_Always);
   ImGui::Begin(
@@ -1141,6 +1229,12 @@ void App::render_token_page() {
     // gridCellWidth 可编辑输入框（默认值来自选中配置，用户可覆盖）
     ImGui::Text("Grid Cell Width (px):");
     ImGui::InputText("##grid_cell_width", m_grid_cell_width_buf, sizeof(m_grid_cell_width_buf));
+
+    // TcrSdk 日志级别（Trace/Debug/Info/Warn/Error），连上后也可在顶部栏调整
+    ImGui::Text("TcrSdk Log Level:");
+    ImGui::SameLine();
+    render_sdk_log_level_combo("##sdk_log_level");
+    render_log_file_hint(true);
 
     ImGui::Text("BaseUrl: %s", m_config.base_url.c_str());
     ImGui::Text("ApiPath: %s", m_config.api_path.c_str());
@@ -1212,6 +1306,12 @@ void App::render_multi_stream_page(float dt) {
     ImGui::SetClipboardText(ids.c_str());
   }
   if (m_checked_instances.empty()) ImGui::EndDisabled();
+  ImGui::SameLine(0, 20);
+  ImGui::Text("TcrSdk Log:");
+  ImGui::SameLine();
+  render_sdk_log_level_combo("##top_sdk_log_level");
+  ImGui::SameLine();
+  render_log_file_hint(false);
   ImGui::End();
 
   // Grid

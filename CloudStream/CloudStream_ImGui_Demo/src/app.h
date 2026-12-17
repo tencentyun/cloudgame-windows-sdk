@@ -15,6 +15,7 @@
 #include "config.h"
 #include "diagnostics.h"
 #include "frame_queue.h"
+#include "tcr_types.h"
 #include "video_renderer.h"
 
 struct SDL_Window;
@@ -255,7 +256,14 @@ class App {
   // 需要以更大的 concurrentStreamingInstances 重建 session 并重新 access。
   void rebuild_session_with_new_limit();
 
-  // === UI ===
+  // --- 日志级别 ---
+  TcrLogLevel m_sdk_log_level = TCR_LOG_LEVEL_INFO;
+  void apply_sdk_log_level(TcrLogLevel level);
+  void render_sdk_log_level_combo(const char* id);
+  // full=true 显示说明文字+按钮（Token 页），false 只显示复制按钮（顶部栏）
+  void render_log_file_hint(bool full);
+
+  // --- UI ---
   void render_token_page();
   void render_multi_stream_page(float delta_time);
 
