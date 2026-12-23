@@ -88,6 +88,15 @@ file(GLOB DEMO_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 set(SOURCES ${DEMO_SOURCES})
 
 # =============================================================
+# Screen recorder (shared build rules + system FFmpeg lookup)
+# =============================================================
+set(DEMO_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
+set(TCRSDK_BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/TcrSdk)
+set(TCRSDK_INCLUDE_DIR "${TCRSDK_BASE_DIR}/include")
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/TcrScreenRecorder.cmake)
+list(REMOVE_ITEM SOURCES ${TCR_DEMO_RECORDER_SOURCES})
+
+# =============================================================
 # 可执行目标
 # =============================================================
 if(WIN32)
@@ -138,39 +147,20 @@ if(WIN32)
     target_link_libraries(${PROJECT_NAME} PRIVATE SDL2::SDL2main)
 endif()
 
+# 录制模块（macOS 独立 dylib；其他平台独立静态库）
+if(DEMO_HAVE_RECORDER)
+    tcr_demo_link_recorder(${PROJECT_NAME})
+endif()
+
 # =============================================================
 # TcrSdk 动态库配置（按平台分文件）
 # =============================================================
-set(TCRSDK_BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/TcrSdk)
-
 if(WIN32)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/TcrSdkWindows.cmake)
 elseif(APPLE)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/TcrSdkMacOS.cmake)
-endif()
-
-# =============================================================
-# 复制 config.json 到可执行文件目录
-# =============================================================
-add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/config.json"
-        "$<TARGET_FILE_DIR:${PROJECT_NAME}>/config.json"
-    COMMENT "Copying config.json to output directory"
-    VERBATIM
-)
-
-# macOS: SDL_GetBasePath() 返回 Resources/ 目录，需要额外拷贝一份
-if(APPLE)
-    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory
-            "$<TARGET_BUNDLE_DIR:${PROJECT_NAME}>/Contents/Resources"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/config.json"
-            "$<TARGET_BUNDLE_DIR:${PROJECT_NAME}>/Contents/Resources/config.json"
-        COMMENT "Copying config.json to app bundle Resources"
-        VERBATIM
-    )
+elseif(UNIX)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/TcrSdkLinux.cmake)
 endif()
 
 # =============================================================
@@ -182,8 +172,4 @@ install(TARGETS ${PROJECT_NAME}
     BUNDLE DESTINATION .
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-)
-
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/config.json"
-    DESTINATION ${CMAKE_INSTALL_BINDIR}
 )

@@ -15,6 +15,7 @@
 #include "config.h"
 #include "diagnostics.h"
 #include "frame_queue.h"
+#include "popup_recorder.h"
 #include "tcr_types.h"
 #include "video_renderer.h"
 
@@ -51,6 +52,11 @@ struct PopupWindow {
   void* session = nullptr;
   char session_obs[64] = {};
   char frame_obs[64] = {};
+  // 录制（仅单实例大流 popup 可用；见 popup_recorder.{h,cpp}）
+  PopupRecorder* recorder = nullptr;
+  char audio_obs[64] = {};
+  bool record_popup_open = true;  // 录制完成后弹窗显示结果
+  std::string record_summary;     // Stop 后复制一份给弹窗显示
   FrameQueue frame_queue;
   VideoRenderer* renderer = nullptr;
   bool connected = false;
@@ -135,6 +141,10 @@ class App {
   void scroll_grid_to(float y) { m_pending_scroll_y = y; }  // 下一帧生效
   void switch_streaming_instances(const std::vector<std::string>& ids);
   PopupWindow* open_instance_popup(const std::string& instance_id);
+  // 录制按钮（大流窗口 Menu 右侧）走的同一个入口：未录制则开始，录制中则停止并返回结果。
+  // 返回: 1=已开始录制, 0=已停止录制, -1=不可用/失败
+  int toggle_popup_recording(PopupWindow* pw);
+  bool popup_recording_active() const;
   void request_close_popups();
   void quit() { m_quit = true; }
 

@@ -230,6 +230,33 @@ void Automation::exec_command(const std::string& line) {
     PopupWindow* pw = m_app.open_instance_popup(id);
     LOG_INFO("Ctl", "open popup instance=%s grid_rendered=%d popup=#%d", id.c_str(), rendered ? 1 : 0,
              pw ? pw->id : -1);
+  } else if (cmd == "record_toggle") {
+    // 和点击大流窗口里的 Record/Stop 按钮走同一个入口 App::toggle_popup_recording
+    PopupWindow* target = nullptr;
+    for (PopupWindow* pw : m_app.popups()) {
+      if (pw->is_sync) continue;
+      if (!arg.empty() && arg != "#" + std::to_string(pw->id)) continue;
+      target = pw;
+      break;
+    }
+    if (!target) {
+      LOG_WARN("Ctl", "record_toggle: no single-instance popup");
+      return;
+    }
+    const int r = m_app.toggle_popup_recording(target);
+    LOG_INFO("Ctl", "record_toggle popup=#%d result=%d (%s) path=%s", target->id, r,
+             r == 1 ? "started" : (r == 0 ? "stopped" : "failed"),
+             target->recorder ? target->recorder->output_path().c_str() : "");
+    if (r == 0) LOG_INFO("Ctl", "record_result %s", target->record_summary.c_str());
+  } else if (cmd == "record_close_toast") {
+    // 等价于在“Recording finished”弹窗上点 OK
+    for (PopupWindow* pw : m_app.popups()) {
+      if (!pw->record_summary.empty()) {
+        pw->record_popup_open = false;
+        pw->record_summary.clear();
+        LOG_INFO("Ctl", "record toast closed popup=#%d", pw->id);
+      }
+    }
   } else if (cmd == "close_popups") {
     m_app.request_close_popups();
   } else if (cmd == "dump") {

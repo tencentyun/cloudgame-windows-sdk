@@ -334,6 +334,9 @@ PopupWindow* App::create_popup(const std::string& title, bool is_sync, const std
   pw->renderer = new VideoRenderer();
   pw->renderer->init();
 
+  // 录制器：只有单实例大流弹窗可用（群控弹窗不录制）
+  pw->recorder = new PopupRecorder();
+
   // Session
   TcrSessionConfig cfg = tcr_session_config_default();
   cfg.stream_profile.video_width = m_config.video_width;
@@ -392,6 +395,15 @@ void App::destroy_popup(PopupWindow* pw) {
     pw->imgui_ctx = nullptr;
     ImGui::SetCurrentContext(m_main_imgui_ctx);
   }
+  if (pw->recorder) {
+    // 弹窗关闭时如果还在录制：先摘 observer，再等编码线程收尾写完文件
+    if (pw->recorder->is_recording()) {
+      LOG_WARN("App", "Popup #%d closed while recording, finalize current file", pw->id);
+      pw->recorder->Detach();
+      pw->recorder->Stop();
+      pw->record_summary = pw->recorder->summary();
+    }
+  }
   if (pw->session) {
     tcr_session_set_observer(static_cast<TcrSessionHandle>(pw->session), nullptr);
     tcr_session_set_video_frame_observer(static_cast<TcrSessionHandle>(pw->session), nullptr);
@@ -399,6 +411,10 @@ void App::destroy_popup(PopupWindow* pw) {
       tcr_client_destroy_session(static_cast<TcrClientHandle>(m_tcr_client),
                                  static_cast<TcrSessionHandle>(pw->session));
     pw->session = nullptr;
+  }
+  if (pw->recorder) {
+    delete pw->recorder;
+    pw->recorder = nullptr;
   }
   if (pw->renderer) {
     pw->renderer->destroy();
@@ -445,6 +461,12 @@ void App::on_popup_session_event(void* ud, int event, const char* data) {
   } else if (ev == TCR_SESSION_EVENT_STATE_CLOSED) {
     pw->connected = false;
     pw->close_reason = data ? data : "";
+    if (pw->recorder && pw->recorder->is_recording()) {
+      LOG_WARN("App", "Popup #%d closed while recording, finalize current file", pw->id);
+      pw->recorder->Detach();
+      pw->recorder->Stop();
+      pw->record_summary = pw->recorder->summary();
+    }
     LOG_WARN("App", "Popup #%d closed: %s", pw->id, pw->close_reason.c_str());
   } else if (ev == TCR_SESSION_EVENT_SCREEN_CONFIG_CHANGE && data) {
     // Parse rotation and screen size from event data
@@ -476,6 +498,7 @@ void App::on_popup_video_frame(void* ud, void* fh) {
   const TcrVideoFrameBuffer* b = tcr_video_frame_get_buffer(h);
   if (!b) return;
   pw->frame_count.fetch_add(1, std::memory_order_relaxed);
+  if (pw->recorder) pw->recorder->PushVideo(*b);
   if (b->type == TCR_VIDEO_BUFFER_TYPE_GPU) {
     tcr_video_frame_add_ref(h);
     pw->frame_queue.push(VideoFrame(h, b->buffer.gpu, b->timestamp_us));
@@ -492,6 +515,35 @@ void App::on_popup_video_frame(void* ud, void* fh) {
 // =============================================================================
 // Popup rendering
 // =============================================================================
+
+int App::toggle_popup_recording(PopupWindow* pw) {
+  if (!pw || pw->is_sync || !pw->session) return -1;  // 录制只对单实例大流弹窗生效
+  TcrSessionHandle s = static_cast<TcrSessionHandle>(pw->session);
+  if (!pw->recorder->is_recording()) {
+    if (!pw->recorder->Start()) {
+      pw->record_summary = pw->recorder->summary();
+      pw->record_popup_open = true;
+      return -1;
+    }
+    if (!pw->recorder->Attach(s)) {
+      LOG_WARN("App", "Popup #%d: remote audio frame observer rejected (audio disabled?), video-only recording",
+               pw->id);
+    }
+    return 1;
+  }
+  pw->recorder->Detach();
+  pw->recorder->Stop();
+  pw->record_summary = pw->recorder->summary();
+  pw->record_popup_open = true;
+  return 0;
+}
+
+bool App::popup_recording_active() const {
+  for (const auto* pw : m_popups) {
+    if (pw->recorder && pw->recorder->is_recording()) return true;
+  }
+  return false;
+}
 
 void App::render_popup_windows() {
   for (auto* pw : m_popups) {
@@ -569,6 +621,15 @@ void App::render_single_popup(PopupWindow* pw) {
   sendKey("Home", 172);
   ImGui::SameLine();
   sendKey("Menu", 139);
+  ImGui::SameLine();
+  if (!pw->is_sync && pw->recorder) {
+    const bool rec = pw->recorder->is_recording();
+    if (rec) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.15f, 0.15f, 1.0f));
+    if (ImGui::Button(rec ? "Stop" : "Record")) toggle_popup_recording(pw);
+    if (rec) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered())
+      ImGui::SetTooltip(rec ? "Stop recording and save MP4" : "Record video + audio into an MP4 file");
+  }
   ImGui::PopStyleVar();
 
   float bar_h = ImGui::GetCursorPosY();
@@ -667,6 +728,19 @@ void App::render_single_popup(PopupWindow* pw) {
   } else {
     ImGui::SetCursorPos(ImVec2(avail.x * 0.3f, bar_h + avail.y * 0.45f));
     ImGui::Text("Waiting for video...");
+  }
+
+  // 录制完成提示：显示保存路径与结果，点 OK 关闭后按钮恢复为 Record
+  if (pw->record_popup_open && !pw->record_summary.empty()) ImGui::OpenPopup("Recording finished");
+  if (ImGui::BeginPopupModal("Recording finished", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::TextUnformatted(pw->record_summary.c_str());
+    ImGui::Separator();
+    if (ImGui::Button("OK", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Enter)) {
+      pw->record_popup_open = false;
+      pw->record_summary.clear();
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
   }
 
   ImGui::End();
