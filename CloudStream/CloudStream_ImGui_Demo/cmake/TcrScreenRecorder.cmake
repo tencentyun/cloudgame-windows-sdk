@@ -43,11 +43,19 @@ if(FFMPEG_ROOT)
             list(APPEND _TCR_FFMPEG_LIBS "${TCR_${_lib}_LIB}")
         endif()
     endforeach()
-    if(NOT TCR_FFMPEG_INCLUDE_DIR OR NOT _TCR_FFMPEG_LIBS OR NOT "${TCR_avformat_LIB}" OR NOT "${TCR_avcodec_LIB}" OR NOT "${TCR_avutil_LIB}" OR NOT "${TCR_swscale_LIB}" OR NOT "${TCR_swresample_LIB}")
+    set(_TCR_FFMPEG_MISSING "")
+    if(NOT TCR_FFMPEG_INCLUDE_DIR)
+        list(APPEND _TCR_FFMPEG_MISSING "include/libavformat/avformat.h")
+    endif()
+    foreach(_lib avformat avcodec avutil swscale swresample)
+        if(NOT TCR_${_lib}_LIB OR NOT EXISTS "${TCR_${_lib}_LIB}")
+            list(APPEND _TCR_FFMPEG_MISSING "lib/${_lib}")
+        endif()
+    endforeach()
+    if(_TCR_FFMPEG_MISSING)
         message(FATAL_ERROR
             "FFmpeg development libraries not found under FFMPEG_ROOT=${FFMPEG_ROOT}. "
-            "Expected <FFMPEG_ROOT>/include/libavformat/avformat.h and "
-            "<FFMPEG_ROOT>/lib/libavformat, libavcodec, libavutil, libswscale, libswresample.")
+            "Missing: ${_TCR_FFMPEG_MISSING}. Expected <prefix>/include and <prefix>/lib with FFmpeg headers/libraries.")
     endif()
     add_library(tcr_ffmpeg INTERFACE IMPORTED)
     set_target_properties(tcr_ffmpeg PROPERTIES
