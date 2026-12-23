@@ -82,12 +82,17 @@ else()
 endif()
 message(STATUS "FFmpeg found (${_TCR_FFMPEG_TARGET}): recorder enabled")
 
-# libwebrtc.a embeds a static FFmpeg (2700+ global av*/sws*/swr* symbols). On Apple,
-# linking system FFmpeg into the same executable would rebind WebRTC's decoder to the
-# system dylib (ABI mismatch), so the recorder is built as a separate dylib that does
-# not export FFmpeg symbols. On other platforms it is a STATIC library so that its
-# include paths stay isolated from WebRTC's bundled old FFmpeg headers.
-if(APPLE)
+# libwebrtc.a embeds a static FFmpeg (2700+ global av*/sws*/swr* symbols). Linking
+# system FFmpeg into the same executable would collide with WebRTC's bundled FFmpeg:
+# on Apple it rebinds WebRTC's decoder to the system dylib (ABI mismatch); on Windows
+# with a static TcrSdk it produces unresolved ff_* / duplicate av_* symbols.
+# Therefore:
+#   - Apple: recorder is always a separate dylib that does not export FFmpeg symbols.
+#   - Windows with a static TcrSdk linked into the executable: caller sets
+#     DEMO_RECORDER_SHARED=ON so the recorder becomes a DLL (same isolation as Apple).
+#   - Otherwise (Linux, Windows with prebuilt TcrSdk.dll): STATIC library, which also
+#     keeps FFmpeg include paths isolated from WebRTC's bundled old FFmpeg headers.
+if(APPLE OR (WIN32 AND DEMO_RECORDER_SHARED))
     add_library(tcr_screen_recorder SHARED ${TCR_DEMO_RECORDER_SOURCES})
     set_target_properties(tcr_screen_recorder PROPERTIES
         CXX_STANDARD 14 CXX_STANDARD_REQUIRED ON
@@ -96,16 +101,23 @@ if(APPLE)
     )
     target_include_directories(tcr_screen_recorder PRIVATE
         "${DEMO_SRC_DIR}" "${TCRSDK_INCLUDE_DIR}")
-    find_library(COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
-    target_link_libraries(tcr_screen_recorder PRIVATE ${_TCR_FFMPEG_TARGET} ${COREVIDEO_FRAMEWORK})
-    # Place next to the executable inside ImGui_Demo.app/Contents/MacOS.
-    set_target_properties(tcr_screen_recorder PROPERTIES
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ImGui_Demo.app/Contents/MacOS"
-        INSTALL_NAME_DIR "@executable_path"
-    )
-    file(WRITE "${CMAKE_BINARY_DIR}/recorder_hidden_syms.txt" "_av*\n_sws*\n_swr*\n")
-    target_link_options(tcr_screen_recorder PRIVATE
-        "-Wl,-unexported_symbols_list,${CMAKE_BINARY_DIR}/recorder_hidden_syms.txt")
+    if(APPLE)
+        find_library(COREVIDEO_FRAMEWORK CoreVideo REQUIRED)
+        target_link_libraries(tcr_screen_recorder PRIVATE ${_TCR_FFMPEG_TARGET} ${COREVIDEO_FRAMEWORK})
+        # Place next to the executable inside ImGui_Demo.app/Contents/MacOS.
+        set_target_properties(tcr_screen_recorder PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/ImGui_Demo.app/Contents/MacOS"
+            INSTALL_NAME_DIR "@executable_path"
+        )
+        file(WRITE "${CMAKE_BINARY_DIR}/recorder_hidden_syms.txt" "_av*\n_sws*\n_swr*\n")
+        target_link_options(tcr_screen_recorder PRIVATE
+            "-Wl,-unexported_symbols_list,${CMAKE_BINARY_DIR}/recorder_hidden_syms.txt")
+    else()
+        set_target_properties(tcr_screen_recorder PROPERTIES
+            WINDOWS_EXPORT_ALL_SYMBOLS ON
+        )
+        target_link_libraries(tcr_screen_recorder PRIVATE ${_TCR_FFMPEG_TARGET})
+    endif()
 else()
     add_library(tcr_screen_recorder STATIC ${TCR_DEMO_RECORDER_SOURCES})
     set_target_properties(tcr_screen_recorder PROPERTIES
@@ -121,8 +133,10 @@ set(DEMO_HAVE_RECORDER ON)
 function(tcr_demo_link_recorder target_name)
     target_compile_definitions(${target_name} PRIVATE IMGUI_DEMO_ENABLE_RECORDER=1)
     target_link_libraries(${target_name} PRIVATE tcr_screen_recorder)
-    if(APPLE)
+    if(APPLE OR (WIN32 AND DEMO_RECORDER_SHARED))
         add_dependencies(${target_name} tcr_screen_recorder)
+    endif()
+    if(APPLE)
         target_link_options(${target_name} PRIVATE
             "-Wl,-rpath,${CMAKE_BINARY_DIR}/ImGui_Demo.app/Contents/MacOS")
     endif()
