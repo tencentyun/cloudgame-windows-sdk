@@ -143,8 +143,10 @@ function(tcr_demo_link_recorder target_name)
         add_dependencies(${target_name} tcr_screen_recorder)
     endif()
     if(APPLE)
+        # 用 @executable_path 让 dyld 在 app 自己的 Contents/MacOS 里找录制库，
+        # 避免把构建机目录写进 LC_RPATH 导致产物拷到别的 Mac 上启动即缺库。
         target_link_options(${target_name} PRIVATE
-            "-Wl,-rpath,${CMAKE_BINARY_DIR}/ImGui_Demo.app/Contents/MacOS")
+            "-Wl,-rpath,@executable_path")
     endif()
 endfunction()
 
