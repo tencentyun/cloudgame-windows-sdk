@@ -1,3 +1,12 @@
+// NOMINMAX 必须在任何会引入 windows.h 的头文件之前定义：
+// windows.h 会把 min/max 定义成宏，之后所有 std::min/std::max 都会解析失败。
+// app.h/ImGui 本身不引 windows.h，但下面 RENDERER_D3D11 分支的 d3d11.h/dxgi.h 会。
+#if defined(_WIN32)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#endif
+
 #include "app.h"
 
 #include <imgui.h>
@@ -7,7 +16,10 @@
 #include "http_client.h"
 #include "logger.h"
 #if defined(RENDERER_D3D11)
+#  include <d3d11.h>
+#  include <dxgi.h>
 #  include <imgui_impl_dx11.h>
+#  include <SDL_syswm.h>
 #else
 #  include <imgui_impl_opengl3.h>
 #  if defined(__APPLE__)
@@ -91,6 +103,8 @@ App::~App() {
 #if defined(RENDERER_D3D11)
 bool App::init(SDL_Window* window, void* d3d_device, void* d3d_context) {
   m_window = window;
+  m_d3d_device = d3d_device;
+  m_d3d_context = d3d_context;
   // 建立渲染后端与共享 GPU 资源。此后所有 VideoRenderer 都复用它们。
   if (!VideoRenderer::init_graphics(d3d_device, d3d_context)) return false;
 #else
@@ -298,6 +312,134 @@ void App::update(float dt) {
 // Popup management
 // =============================================================================
 
+#if defined(RENDERER_D3D11)
+namespace {
+
+// 给弹窗窗口建独立的 DXGI 交换链与 RTV。
+// 主窗口的交换链/RTV 是 main.cpp 里的文件静态变量，弹窗拿不到，只能从同一个 device 的
+// DXGI factory 新建一份（同 device 共用 DeviceContext，所以渲染时切换一下渲染目标即可）。
+bool create_popup_swap_chain(ID3D11Device* device, SDL_Window* window, PopupWindow* pw) {
+  if (!device) {
+    LOG_ERROR("App", "Popup #%d: D3D11 device is null", pw->id);
+    return false;
+  }
+  SDL_SysWMinfo wm_info;
+  SDL_VERSION(&wm_info.version);
+  if (!SDL_GetWindowWMInfo(window, &wm_info)) {
+    LOG_ERROR("App", "Popup #%d: SDL_GetWindowWMInfo failed: %s", pw->id, SDL_GetError());
+    return false;
+  }
+  HWND hwnd = wm_info.info.win.window;
+
+  IDXGIDevice* dxgi_device = nullptr;
+  IDXGIAdapter* adapter = nullptr;
+  IDXGIFactory* factory = nullptr;
+  HRESULT hr = device->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi_device));
+  if (SUCCEEDED(hr)) hr = dxgi_device->GetParent(__uuidof(IDXGIAdapter), reinterpret_cast<void**>(&adapter));
+  if (SUCCEEDED(hr)) hr = adapter->GetParent(__uuidof(IDXGIFactory), reinterpret_cast<void**>(&factory));
+  auto release_dxgi = [&]() {
+    if (factory) factory->Release();
+    if (adapter) adapter->Release();
+    if (dxgi_device) dxgi_device->Release();
+  };
+  if (FAILED(hr) || !factory) {
+    LOG_ERROR("App", "Popup #%d: get DXGI factory failed: 0x%08lx", pw->id, (unsigned long)hr);
+    release_dxgi();
+    return false;
+  }
+
+  int w = 0, h = 0;
+  SDL_GetWindowSize(window, &w, &h);
+  if (w <= 0 || h <= 0) {
+    w = 540;
+    h = 960;
+  }
+
+  // 与 main.cpp 的主窗口保持同一种交换链格式（R8G8B8A8 + DISCARD blt 模型）
+  DXGI_SWAP_CHAIN_DESC sd = {};
+  sd.BufferCount = 2;
+  sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  sd.BufferDesc.Width = (UINT)w;
+  sd.BufferDesc.Height = (UINT)h;
+  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  sd.OutputWindow = hwnd;
+  sd.SampleDesc.Count = 1;
+  sd.Windowed = TRUE;
+  sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+
+  IDXGISwapChain* swap_chain = nullptr;
+  hr = factory->CreateSwapChain(device, &sd, &swap_chain);
+  if (FAILED(hr) || !swap_chain) {
+    LOG_ERROR("App", "Popup #%d: CreateSwapChain %dx%d failed: 0x%08lx", pw->id, w, h, (unsigned long)hr);
+    release_dxgi();
+    return false;
+  }
+
+  ID3D11Texture2D* back_buffer = nullptr;
+  hr = swap_chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back_buffer));
+  ID3D11RenderTargetView* rtv = nullptr;
+  if (SUCCEEDED(hr) && back_buffer) hr = device->CreateRenderTargetView(back_buffer, nullptr, &rtv);
+  if (back_buffer) back_buffer->Release();
+  if (FAILED(hr) || !rtv) {
+    LOG_ERROR("App", "Popup #%d: create RTV failed: 0x%08lx", pw->id, (unsigned long)hr);
+    if (rtv) rtv->Release();
+    swap_chain->Release();
+    release_dxgi();
+    return false;
+  }
+  release_dxgi();
+
+  pw->swap_chain = swap_chain;
+  pw->rtv = rtv;
+  pw->swap_chain_w = w;
+  pw->swap_chain_h = h;
+  LOG_INFO("App", "Popup #%d: D3D11 swap chain created (%dx%d)", pw->id, w, h);
+  return true;
+}
+
+// 弹窗尺寸变化时调整交换链大小（DXGI blt 模型的 back buffer 不会自己跟着窗口变）。
+bool resize_popup_swap_chain(ID3D11Device* device, ID3D11DeviceContext* ctx, PopupWindow* pw, int w, int h) {
+  if (!pw->swap_chain) return false;
+  if (pw->swap_chain_w == w && pw->swap_chain_h == h) return pw->rtv != nullptr;
+
+  IDXGISwapChain* swap_chain = static_cast<IDXGISwapChain*>(pw->swap_chain);
+  // ResizeBuffers 要求对 back buffer 的引用已全部释放：先解绑渲染目标并 Flush。
+  ctx->OMSetRenderTargets(0, nullptr, nullptr);
+  if (pw->rtv) {
+    static_cast<ID3D11RenderTargetView*>(pw->rtv)->Release();
+    pw->rtv = nullptr;
+  }
+  ctx->Flush();
+
+  HRESULT hr = swap_chain->ResizeBuffers(0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, 0);
+  if (FAILED(hr)) {
+    LOG_ERROR("App", "Popup #%d: ResizeBuffers %dx%d failed: 0x%08lx", pw->id, w, h, (unsigned long)hr);
+    pw->swap_chain_w = w;
+    pw->swap_chain_h = h;
+    return false;
+  }
+
+  ID3D11Texture2D* back_buffer = nullptr;
+  hr = swap_chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back_buffer));
+  ID3D11RenderTargetView* rtv = nullptr;
+  if (SUCCEEDED(hr) && back_buffer) hr = device->CreateRenderTargetView(back_buffer, nullptr, &rtv);
+  if (back_buffer) back_buffer->Release();
+  if (FAILED(hr) || !rtv) {
+    LOG_ERROR("App", "Popup #%d: recreate RTV %dx%d failed: 0x%08lx", pw->id, w, h, (unsigned long)hr);
+    if (rtv) rtv->Release();
+    pw->swap_chain_w = w;
+    pw->swap_chain_h = h;
+    return false;
+  }
+  pw->rtv = rtv;
+  pw->swap_chain_w = w;
+  pw->swap_chain_h = h;
+  return true;
+}
+
+}  // namespace
+#endif  // RENDERER_D3D11
+
 PopupWindow* App::create_popup(const std::string& title, bool is_sync, const std::string& instance_id,
                                const std::vector<std::string>& sync_ids) {
   if (!m_tcr_client) return nullptr;
@@ -308,12 +450,14 @@ PopupWindow* App::create_popup(const std::string& title, bool is_sync, const std
   pw->instance_id = instance_id;
   pw->sync_ids = sync_ids;
 
+  Uint32 win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
 #if !defined(RENDERER_D3D11)
   SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
-  pw->sdl_window = SDL_CreateWindow(title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 540, 960,
-                                    SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+  win_flags |= SDL_WINDOW_OPENGL;
 #endif
+  pw->sdl_window = SDL_CreateWindow(title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 540, 960, win_flags);
   if (!pw->sdl_window) {
+    LOG_ERROR("App", "Popup #%d: SDL_CreateWindow failed: %s", pw->id, SDL_GetError());
     delete pw;
     return nullptr;
   }
@@ -324,6 +468,11 @@ PopupWindow* App::create_popup(const std::string& title, bool is_sync, const std
   ImGui::StyleColorsDark();
 #if defined(RENDERER_D3D11)
   ImGui_ImplSDL2_InitForD3D(pw->sdl_window);
+  ImGui_ImplDX11_Init(static_cast<ID3D11Device*>(m_d3d_device), static_cast<ID3D11DeviceContext*>(m_d3d_context));
+  if (!create_popup_swap_chain(static_cast<ID3D11Device*>(m_d3d_device), pw->sdl_window, pw)) {
+    destroy_popup(pw);
+    return nullptr;
+  }
 #else
   ImGui_ImplSDL2_InitForOpenGL(pw->sdl_window, m_gl_context);
   ImGui_ImplOpenGL3_Init("#version 330");
@@ -387,7 +536,9 @@ void App::destroy_popup(PopupWindow* pw) {
 
   if (pw->imgui_ctx) {
     ImGui::SetCurrentContext(pw->imgui_ctx);
-#if !defined(RENDERER_D3D11)
+#if defined(RENDERER_D3D11)
+    ImGui_ImplDX11_Shutdown();
+#else
     ImGui_ImplOpenGL3_Shutdown();
 #endif
     ImGui_ImplSDL2_Shutdown();
@@ -395,6 +546,24 @@ void App::destroy_popup(PopupWindow* pw) {
     pw->imgui_ctx = nullptr;
     ImGui::SetCurrentContext(m_main_imgui_ctx);
   }
+#if defined(RENDERER_D3D11)
+  if (pw->rtv || pw->swap_chain) {
+    // 先解绑渲染目标再释放，避免设备上下文里还留着对即将销毁的 back buffer 的引用
+    if (ID3D11DeviceContext* ctx = static_cast<ID3D11DeviceContext*>(m_d3d_context)) {
+      ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    }
+    if (pw->rtv) {
+      static_cast<ID3D11RenderTargetView*>(pw->rtv)->Release();
+      pw->rtv = nullptr;
+    }
+    if (pw->swap_chain) {
+      static_cast<IDXGISwapChain*>(pw->swap_chain)->Release();
+      pw->swap_chain = nullptr;
+    }
+    pw->swap_chain_w = 0;
+    pw->swap_chain_h = 0;
+  }
+#endif
   if (pw->recorder) {
     // 弹窗关闭时如果还在录制：先摘 observer，再等编码线程收尾写完文件
     if (pw->recorder->is_recording()) {
@@ -553,18 +722,38 @@ void App::render_popup_windows() {
 }
 
 void App::render_single_popup(PopupWindow* pw) {
-#if !defined(RENDERER_D3D11)
   ImGui::SetCurrentContext(pw->imgui_ctx);
+
+  int win_w = 0, win_h = 0;
+  SDL_GetWindowSize(pw->sdl_window, &win_w, &win_h);
+
+#if defined(RENDERER_D3D11)
+  if (win_w <= 0 || win_h <= 0) {
+    // 窗口最小化：ImGui 的 DisplaySize 为 0，跳过这一帧绘制
+    ImGui::SetCurrentContext(m_main_imgui_ctx);
+    return;
+  }
+  ID3D11Device* device = static_cast<ID3D11Device*>(m_d3d_device);
+  ID3D11DeviceContext* ctx = static_cast<ID3D11DeviceContext*>(m_d3d_context);
+  resize_popup_swap_chain(device, ctx, pw, win_w, win_h);
+  if (!pw->rtv) {
+    ImGui::SetCurrentContext(m_main_imgui_ctx);
+    return;
+  }
+  ID3D11RenderTargetView* rtv = static_cast<ID3D11RenderTargetView*>(pw->rtv);
+  ctx->OMSetRenderTargets(1, &rtv, nullptr);
+  const float clear_color[4] = {0.08f, 0.08f, 0.08f, 1.0f};
+  ctx->ClearRenderTargetView(rtv, clear_color);
+#else
   SDL_GL_MakeCurrent(pw->sdl_window, m_gl_context);
 
-  int win_w, win_h;
-  SDL_GetWindowSize(pw->sdl_window, &win_w, &win_h);
   int draw_w, draw_h;
   SDL_GL_GetDrawableSize(pw->sdl_window, &draw_w, &draw_h);
 
   glViewport(0, 0, draw_w, draw_h);
   glClearColor(0.08f, 0.08f, 0.08f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT);
+#endif
 
   // Replay buffered events
   Uint32 wid = SDL_GetWindowID(pw->sdl_window);
@@ -574,7 +763,11 @@ void App::render_single_popup(PopupWindow* pw) {
     it->second.clear();
   }
 
+#if defined(RENDERER_D3D11)
+  ImGui_ImplDX11_NewFrame();
+#else
   ImGui_ImplOpenGL3_NewFrame();
+#endif
   ImGui_ImplSDL2_NewFrame();
   ImGui::NewFrame();
 
@@ -746,14 +939,20 @@ void App::render_single_popup(PopupWindow* pw) {
   ImGui::End();
   ImGui::PopStyleVar();
   ImGui::Render();
+#if defined(RENDERER_D3D11)
+  ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+  static_cast<IDXGISwapChain*>(pw->swap_chain)->Present(1, 0);
+#else
   ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
   SDL_GL_SwapWindow(pw->sdl_window);
+#endif
 
   ImGui::SetCurrentContext(m_main_imgui_ctx);
+#if !defined(RENDERER_D3D11)
   SDL_GL_MakeCurrent(m_window, m_gl_context);
+#endif
 
   if (close_clicked) pw->close_requested = true;
-#endif
 }
 
 // =============================================================================

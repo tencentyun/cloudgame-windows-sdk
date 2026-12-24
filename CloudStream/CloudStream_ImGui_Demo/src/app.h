@@ -44,6 +44,13 @@ struct PopupWindow {
   int id = 0;
   SDL_Window* sdl_window = nullptr;
   ImGuiContext* imgui_ctx = nullptr;
+#if defined(RENDERER_D3D11)
+  // 每个弹窗独立的 D3D11 呈现资源（main.cpp 里只有主窗口的交换链，弹窗拿不到）
+  void* swap_chain = nullptr;  // IDXGISwapChain*
+  void* rtv = nullptr;         // ID3D11RenderTargetView*
+  int swap_chain_w = 0;
+  int swap_chain_h = 0;
+#endif
 
   bool is_sync = false;
   std::string instance_id;
@@ -169,6 +176,10 @@ class App {
 
 #if !defined(RENDERER_D3D11)
   SDL_GLContext m_gl_context = nullptr;
+#else
+  // D3D11 设备与上下文由 main.cpp 传入，弹窗渲染时复用（各弹窗各自建交换链）
+  void* m_d3d_device = nullptr;   // ID3D11Device*
+  void* m_d3d_context = nullptr;  // ID3D11DeviceContext*
 #endif
 
   // --- Token ---
