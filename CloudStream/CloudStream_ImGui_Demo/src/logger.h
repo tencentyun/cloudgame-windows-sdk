@@ -20,7 +20,7 @@ enum class Level { Debug, Info, Warning, Error };
 
 // Use a function to get/set level (C++14 compatible, no inline variable)
 inline Level& g_level_ref() {
-  static Level level = Level::Info;
+  static Level level = Level::Debug;
   return level;
 }
 

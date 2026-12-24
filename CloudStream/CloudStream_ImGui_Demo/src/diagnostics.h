@@ -12,6 +12,7 @@
 //   LumaVerify        回读纹理亮度，确认不是黑屏/错位（verifyLuma 打开时）
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
