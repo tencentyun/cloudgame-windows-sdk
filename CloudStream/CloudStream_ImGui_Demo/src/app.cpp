@@ -42,6 +42,10 @@
 #include "tcr_c_api.h"
 #include "tcr_types.h"
 
+#if defined(__APPLE__)
+static std::string mac_app_bundle_path();
+#endif
+
 #if defined(_MSC_VER)
 LocalBuildHooks* get_local_build_hooks_default() { return nullptr; }
 #  pragma comment( \
@@ -571,6 +575,7 @@ void App::destroy_popup(PopupWindow* pw) {
       pw->recorder->Detach();
       pw->recorder->Stop();
       pw->record_summary = pw->recorder->summary();
+      pw->record_has_error = pw->recorder->has_error();
     }
   }
   if (pw->session) {
@@ -635,6 +640,7 @@ void App::on_popup_session_event(void* ud, int event, const char* data) {
       pw->recorder->Detach();
       pw->recorder->Stop();
       pw->record_summary = pw->recorder->summary();
+      pw->record_has_error = pw->recorder->has_error();
     }
     LOG_WARN("App", "Popup #%d closed: %s", pw->id, pw->close_reason.c_str());
   } else if (ev == TCR_SESSION_EVENT_SCREEN_CONFIG_CHANGE && data) {
@@ -691,6 +697,7 @@ int App::toggle_popup_recording(PopupWindow* pw) {
   if (!pw->recorder->is_recording()) {
     if (!pw->recorder->Start()) {
       pw->record_summary = pw->recorder->summary();
+      pw->record_has_error = pw->recorder->has_error();
       pw->record_popup_open = true;
       return -1;
     }
@@ -703,6 +710,7 @@ int App::toggle_popup_recording(PopupWindow* pw) {
   pw->recorder->Detach();
   pw->recorder->Stop();
   pw->record_summary = pw->recorder->summary();
+  pw->record_has_error = pw->recorder->has_error();
   pw->record_popup_open = true;
   return 0;
 }
@@ -720,6 +728,63 @@ void App::render_popup_windows() {
     render_single_popup(pw);
   }
 }
+
+namespace {
+
+size_t NextUtf8CharEnd(const std::string& s, size_t i) {
+  const unsigned char c = static_cast<unsigned char>(s[i]);
+  size_t len = 1;
+  if ((c & 0xE0u) == 0xC0u)
+    len = 2;
+  else if ((c & 0xF0u) == 0xE0u)
+    len = 3;
+  else if ((c & 0xF8u) == 0xF0u)
+    len = 4;
+  if (i + len > s.size()) len = s.size() - i;
+  return i + len;
+}
+
+// 按像素宽度折行：ImGui 的只读多行输入框不会自动折行，长路径需要手动插入换行符。
+std::string WrapTextByPixels(const std::string& text, float max_width) {
+  if (max_width <= 1.0f) return text;
+  std::string out;
+  size_t pos = 0;
+  while (pos <= text.size()) {
+    const size_t nl = text.find('\n', pos);
+    const std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+    if (!line.empty() && ImGui::CalcTextSize(line.c_str()).x > max_width) {
+      std::string cur;
+      for (size_t i = 0; i < line.size();) {
+        const size_t next = NextUtf8CharEnd(line, i);
+        const std::string ch = line.substr(i, next - i);
+        if (!cur.empty() && ImGui::CalcTextSize((cur + ch).c_str()).x > max_width) {
+          out += cur;
+          out += '\n';
+          cur.clear();
+        }
+        cur += ch;
+        i = next;
+      }
+      out += cur;
+    } else {
+      out += line;
+    }
+    if (nl == std::string::npos) break;
+    out += '\n';
+    pos = nl + 1;
+  }
+  return out;
+}
+
+int CountLines(const std::string& text) {
+  int n = 1;
+  for (char c : text) {
+    if (c == '\n') ++n;
+  }
+  return n;
+}
+
+}  // namespace
 
 void App::render_single_popup(PopupWindow* pw) {
   ImGui::SetCurrentContext(pw->imgui_ctx);
@@ -926,13 +991,50 @@ void App::render_single_popup(PopupWindow* pw) {
   // 录制完成提示：显示保存路径与结果，点 OK 关闭后按钮恢复为 Record
   if (pw->record_popup_open && !pw->record_summary.empty()) ImGui::OpenPopup("Recording finished");
   if (ImGui::BeginPopupModal("Recording finished", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-    ImGui::TextUnformatted(pw->record_summary.c_str());
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float wrap_w = std::max(240.0f, std::min(720.0f, ImGui::GetIO().DisplaySize.x - 64.0f));
+    const float text_w = std::max(80.0f, wrap_w - style.FramePadding.x * 2.0f - 4.0f);
+    // 用只读多行输入框显示结果：文本可选中复制；ImGui 的多行输入框不会自动折行，
+    // 长的保存路径先按像素宽度手动折行，避免弹窗被撑宽或内容被截断。
+    const std::string wrapped_summary = WrapTextByPixels(pw->record_summary, text_w);
+    std::vector<char> summary_buf(wrapped_summary.begin(), wrapped_summary.end());
+    summary_buf.push_back('\0');
+    const float summary_h =
+        CountLines(wrapped_summary) * ImGui::GetTextLineHeight() + style.FramePadding.y * 2.0f + 6.0f;
+    ImGui::InputTextMultiline("##record_summary", summary_buf.data(), summary_buf.size(), ImVec2(wrap_w, summary_h),
+                              ImGuiInputTextFlags_ReadOnly);
+#if defined(__APPLE__)
+    if (pw->record_has_error) {
+      const std::string bundle = mac_app_bundle_path();
+      if (!bundle.empty()) {
+        const std::string cmd = "xattr -cr \"" + bundle + "\"";
+        ImGui::Spacing();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + wrap_w);
+        ImGui::TextWrapped(
+            "macOS: if recording failed because the app is quarantined, quit the app, run this command, then try "
+            "again:");
+        ImGui::PopTextWrapPos();
+        const std::string wrapped_cmd = WrapTextByPixels(cmd, text_w);
+        std::vector<char> cmd_buf(wrapped_cmd.begin(), wrapped_cmd.end());
+        cmd_buf.push_back('\0');
+        const float cmd_h = CountLines(wrapped_cmd) * ImGui::GetTextLineHeight() + style.FramePadding.y * 2.0f + 6.0f;
+        ImGui::InputTextMultiline("##xattr_command", cmd_buf.data(), cmd_buf.size(), ImVec2(wrap_w, cmd_h),
+                                  ImGuiInputTextFlags_ReadOnly);
+        if (ImGui::Button("Copy command")) ImGui::SetClipboardText(cmd.c_str());
+        ImGui::SameLine();
+        ImGui::TextUnformatted("(or select the command above and copy)");
+      }
+    }
+#endif
     ImGui::Separator();
     if (ImGui::Button("OK", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Enter)) {
       pw->record_popup_open = false;
       pw->record_summary.clear();
+      pw->record_has_error = false;
       ImGui::CloseCurrentPopup();
     }
+    ImGui::SameLine();
+    if (ImGui::Button("Copy result")) ImGui::SetClipboardText(pw->record_summary.c_str());
     ImGui::EndPopup();
   }
 

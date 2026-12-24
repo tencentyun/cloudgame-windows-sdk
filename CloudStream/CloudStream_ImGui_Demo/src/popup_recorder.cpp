@@ -185,10 +185,12 @@ bool PopupRecorder::Start() {
   cfg.audio_bitrate_kbps = 128;
   if (!recorder_->Start(cfg)) {
     summary_ = "start failed: " + output_path_;
+    has_error_ = true;
     delete recorder_;
     recorder_ = nullptr;
     return false;
   }
+  has_error_ = false;
   video_push_failed_ = 0;
   audio_push_failed_ = 0;
   video_push_ok_ = 0;
@@ -199,8 +201,9 @@ bool PopupRecorder::Start() {
 
 void PopupRecorder::Stop() {
   if (!recorder_) return;
-  recorder_->Stop();
+  const bool ok = recorder_->Stop();
   ScreenRecorder::Stats s = recorder_->stats();
+  has_error_ = !ok || !s.error.empty();
   char buf[1024];
   const double v_dur =
       s.last_video_ts_us > 0 && s.first_video_ts_us > 0 ? (s.last_video_ts_us - s.first_video_ts_us) / 1e6 : 0.0;

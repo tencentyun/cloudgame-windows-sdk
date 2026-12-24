@@ -29,6 +29,8 @@ class PopupRecorder {
   // 录制完成后的结果（供弹窗显示）：保存路径、视频/音频帧数、时长、是否静音、错误。
   std::string summary() const { return summary_; }
   std::string output_path() const { return output_path_; }
+  // 最近一次 Start/Stop 是否失败（弹窗据此在底部显示 macOS 隔离属性处理提示）
+  bool has_error() const { return has_error_; }
 
   // 以下由 App 在 SDK 回调里调用（只拷贝入队）。
   void PushVideo(const TcrVideoFrameBuffer& buf);
@@ -45,6 +47,7 @@ class PopupRecorder {
   TcrSessionHandle session_ = nullptr;
   std::string output_path_;
   std::string summary_;
+  bool has_error_ = false;
   uint64_t video_push_ok_ = 0;
   uint64_t audio_push_ok_ = 0;
   uint64_t video_push_failed_ = 0;

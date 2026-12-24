@@ -64,6 +64,7 @@ struct PopupWindow {
   char audio_obs[64] = {};
   bool record_popup_open = true;  // 录制完成后弹窗显示结果
   std::string record_summary;     // Stop 后复制一份给弹窗显示
+  bool record_has_error = false;  // 上次录制是否失败（弹窗据此显示处理提示）
   FrameQueue frame_queue;
   VideoRenderer* renderer = nullptr;
   bool connected = false;
