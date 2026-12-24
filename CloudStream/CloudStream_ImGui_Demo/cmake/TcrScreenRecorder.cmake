@@ -43,6 +43,12 @@ if(FFMPEG_ROOT)
             list(APPEND _TCR_FFMPEG_LIBS "${TCR_${_lib}_LIB}")
         endif()
     endforeach()
+    # 静态 FFmpeg（libavcodec.a）内部引用 libx264 符号，链接时需一并带上。
+    # 动态 FFmpeg 的 libavcodec 自带依赖，不会命中这里。
+    find_library(TCR_x264_LIB x264 PATHS "${FFMPEG_ROOT}/lib" NO_DEFAULT_PATH)
+    if(TCR_x264_LIB)
+        list(APPEND _TCR_FFMPEG_LIBS "${TCR_x264_LIB}")
+    endif()
     set(_TCR_FFMPEG_MISSING "")
     if(NOT TCR_FFMPEG_INCLUDE_DIR)
         list(APPEND _TCR_FFMPEG_MISSING "include/libavformat/avformat.h")
